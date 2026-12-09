@@ -2,6 +2,7 @@ import { z } from "zod";
 import { sellerOr401 } from "@/lib/auth";
 import { saveBooking } from "@/lib/bookings";
 import { errorResponse } from "@/lib/http";
+import { sellerPrincipal } from "@/lib/principal";
 import { createOrder, partyFromRooms } from "@/lib/tuki";
 
 export const maxDuration = 90;
@@ -69,8 +70,11 @@ export async function POST(req: Request) {
       travelers,
       contact: b.contact,
       idempotencyKey: b.idempotencyKey,
+      // La reserva queda a nombre del vendedor en el protocolo (§45): solo él (y la agencia) la gestionan.
+      principal: sellerPrincipal(seller),
     });
     const booking = await saveBooking(seller, order, {
+      rooms: b.rooms,
       ...b.meta,
       pax: party.length,
       clientName: b.contact.name,

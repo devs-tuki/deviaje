@@ -72,6 +72,20 @@ CREATE TABLE IF NOT EXISTS login_failures (
 );
 CREATE INDEX IF NOT EXISTS login_failures_idx ON login_failures (email, at);
 CREATE INDEX IF NOT EXISTS bookings_seller_idx ON bookings (seller_id, created_at DESC);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rooms jsonb;
+CREATE TABLE IF NOT EXISTS booking_changes (
+  id          bigserial PRIMARY KEY,
+  booking_id  uuid NOT NULL REFERENCES bookings(id),
+  seller_id   uuid NOT NULL REFERENCES sellers(id),
+  kind        text NOT NULL,
+  summary     text NOT NULL,
+  amount      text,
+  currency    text,
+  status      text NOT NULL,
+  detail      jsonb NOT NULL DEFAULT '{}',
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS booking_changes_booking_idx ON booking_changes (booking_id, created_at);
 
 -- Índice de destinos del protocolo (se refresca a diario desde /destinations/export.csv).
 CREATE TABLE IF NOT EXISTS dest_index (

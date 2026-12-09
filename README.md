@@ -79,6 +79,16 @@ Portal B2B para vendedores de viajes que consume Tuki Protocol. Para buscar hay 
   La reserva y el link de pago siguen en la moneda del proveedor. El filtro de presupuesto sigue en la moneda del proveedor.
 - Código: `lib/money-display.ts` (regla), `components/CurrencyProvider.tsx` (`<Price>`, `usePrice`), `components/CurrencySwitch.tsx`, `lib/currency.ts`.
 
+## Posventa: cancelar, cambiar y agregar (9-dic-2026)
+
+En la ficha de la reserva, "Gestionar la reserva": **cambiar fechas** (hotel) o fecha y horario (actividad), **mejorar la reserva** (mejor régimen u otra habitación del mismo hotel, con la diferencia estimada), **pedidos al hotel** (late check-out, early check-in, llegada tarde, cuna, camas, piso alto, ocasión especial, otro), **datos del titular y contacto** y **cancelar**. Todo se cotiza primero (penalidad, total nuevo, diferencia) y se confirma después. Un cambio que cuesta más genera un link de pago por la diferencia; lo que se devuelve lo hace la agencia a mano. Cada cambio queda en el "Historial de cambios" (tabla `booking_changes`) y en el registro del protocolo.
+
+- **Quién opera (§45 del protocolo):** el portal manda `X-Tuki-Principal` con el token. Las reservas nuevas quedan a nombre del vendedor (`seller`); los administradores operan como la agencia (`operator`). Una reserva anterior a esto (sin dueño en el protocolo) la gestiona su vendedor igual: el portal ya verificó que es suya.
+- **Agentuki del portal:** cada mensaje va al widget con el token y el vendedor, así el agente solo ve y cambia las reservas de ese vendedor.
+- Se guardan las habitaciones de cada reserva (`bookings.rooms`) para buscar otras fechas con el mismo grupo. En reservas viejas se asume una sola habitación.
+- Necesita el protocolo con la posventa (PR #61 de tuki-protocol) en el entorno al que apunta.
+- Código: `components/bookings/AfterSales.tsx`, `app/api/reservas/[id]/posventa/route.ts`, `lib/after-sales.ts`, `lib/principal.ts`. Probar local: el protocolo de mentira responde `/list_extras`, `/quote_change` y `/apply_change` y controla el dueño.
+
 ## Correr local
 
 ```bash
