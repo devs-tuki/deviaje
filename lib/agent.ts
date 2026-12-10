@@ -2,6 +2,7 @@ import "server-only";
 import type { Seller } from "./auth";
 import { query } from "./db";
 import { env } from "./env";
+import { PRINCIPAL_HEADER, principalHeader, sellerPrincipal } from "./principal";
 
 /**
  * Agentuki dentro del portal. Usa los endpoints públicos del widget web del protocolo
@@ -54,14 +55,20 @@ const MESSAGES: Record<string, string> = {
   agent_service_unavailable: "Agentuki no está disponible en este momento.",
 };
 
-async function widget<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 58_000): Promise<T> {
+async function widget<T>(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  timeoutMs = 58_000,
+  extraHeaders: Record<string, string> = {},
+): Promise<T> {
   if (!agentEnabled()) throw new AgentError(503, "Agentuki no está configurado para este portal.");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${env.widgetApi}${path}`, {
       method,
-      headers: { "Content-Type": "application/json", Origin: env.widgetOrigin },
+      headers: { "Content-Type": "application/json", Origin: env.widgetOrigin, ...extraHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
       signal: controller.signal,
@@ -149,6 +156,11 @@ export async function agentSend(seller: Seller, text: string) {
     key: env.widgetKey,
     visitor_id: visitorId(seller),
     text: `${SELLER_TAG}\n${text}`,
+  }, 58_000, {
+    // El servidor del portal, con el token de la agencia, le dice al agente qué vendedor escribe:
+    // así Agentuki solo ve y cambia las reservas de ese vendedor (§45 del protocolo).
+    Authorization: `Bearer ${env.protocolToken}`,
+    [PRINCIPAL_HEADER]: principalHeader(sellerPrincipal(seller)),
   });
   return { reply: res.reply ?? null, images: imageUrls(res.images) ?? [], handed_off: !!res.handed_off };
 }

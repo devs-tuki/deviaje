@@ -5,6 +5,7 @@ import { saveBooking } from "@/lib/bookings";
 import { notifyAgencyNewFlight } from "@/lib/flight-mail";
 import { ageOn, flightRooms, paxTypeOf } from "@/lib/flights";
 import { errorResponse } from "@/lib/http";
+import { sellerPrincipal } from "@/lib/principal";
 import { createOrder, partyFromRooms } from "@/lib/tuki";
 import type { TravelerProfile } from "@/lib/types";
 
@@ -116,8 +117,11 @@ export async function POST(req: Request) {
       travelers,
       contact: { email: b.contact.email, phone: b.contact.phone, name: b.contact.name },
       idempotencyKey: b.idempotencyKey,
+      // La reserva queda a nombre del vendedor en el protocolo (§45): solo él (y la agencia) la gestionan.
+      principal: sellerPrincipal(seller),
     });
     const booking = await saveBooking(seller, order, {
+      rooms: rooms,
       kind: "flight",
       ...b.meta,
       pax: party.length,

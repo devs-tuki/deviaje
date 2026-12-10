@@ -1,5 +1,6 @@
 import "server-only";
 import { env } from "./env";
+import { PRINCIPAL_HEADER, principalHeader, type Principal } from "./principal";
 import type {
   Capabilities,
   Contact,
@@ -56,6 +57,19 @@ const FRIENDLY: Record<string, string> = {
   place_ambiguous: "Hay más de un aeropuerto con ese nombre. Elegilo de la lista.",
   invalid_route: "El origen y el destino tienen que ser distintos.",
   booking_outcome_unknown: "La aerolínea no respondió. No vuelvas a reservar: el equipo verifica si quedó hecha.",
+  // Posventa (§45)
+  order_access_required: "Esta reserva no es tuya. Pedile al administrador que la gestione.",
+  modification_not_supported: "El proveedor no permite este cambio. Consultá al equipo.",
+  change_not_supported: "El proveedor no permite este cambio. Consultá al equipo.",
+  extra_not_available: "El proveedor no toma pedidos sobre esta reserva. Consultá al equipo.",
+  extra_not_found: "Esa opción ya no está disponible para esta reserva. Volvé a cargar las opciones.",
+  note_required: "Escribí el detalle del pedido para el hotel.",
+  different_supplier: "La reserva solo puede pasar a otra opción del mismo proveedor.",
+  order_not_changeable: "Solo se puede cambiar una reserva confirmada.",
+  quote_not_found: "La cotización del cambio venció. Volvé a cotizarlo.",
+  quote_order_mismatch: "La cotización no corresponde a esta reserva. Volvé a cotizar.",
+  item_not_found: "No encontramos esa parte de la reserva.",
+  price_unknown: "No sabemos el precio de la opción nueva. Probá con otra.",
 };
 
 function friendly(status: number, err: Partial<ProtocolError>): string {
@@ -69,7 +83,13 @@ function friendly(status: number, err: Partial<ProtocolError>): string {
   return err.message || "No pudimos completar la operación.";
 }
 
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 55_000): Promise<T> {
+async function call<T>(
+  method: "GET" | "POST",
+  path: string,
+  body?: unknown,
+  timeoutMs = 55_000,
+  principal?: Principal,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
@@ -80,6 +100,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, tim
         Authorization: `Bearer ${env.protocolToken}`,
         "Content-Type": "application/json",
         Accept: "application/json",
+        ...(principal ? { [PRINCIPAL_HEADER]: principalHeader(principal) } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
@@ -234,6 +255,8 @@ export async function createOrder(input: {
   travelers: TravelerProfile[];
   contact: Contact;
   idempotencyKey: string;
+  /** Quién reserva: la reserva queda a su nombre en el protocolo (§45). */
+  principal?: Principal;
 }): Promise<Order> {
   const { party } = partyFromRooms(input.rooms);
   return call<Order>(
@@ -247,6 +270,7 @@ export async function createOrder(input: {
       idempotency_key: input.idempotencyKey,
     },
     90_000,
+    input.principal,
   );
 }
 
@@ -302,8 +326,18 @@ export async function searchFlights(input: FlightSearchInput, maxProducts = 60):
   return { ...first, results, pagination: { ...pag, page: 1, page_size: results.length, has_more: false } };
 }
 
-export async function getOrder(orderId: string): Promise<Order> {
-  return call<Order>("POST", "/get_order", { context: context(), order_id: orderId });
+export async function getOrder(orderId: string, principal?: Principal): Promise<Order> {
+  return call<Order>("POST", "/get_order", { context: context(), order_id: orderId }, 55_000, principal);
+}
+
+/** Llamada al protocolo en nombre de alguien (posventa, §45). */
+export async function callAs<T>(principal: Principal, method: "GET" | "POST", path: string, body?: unknown, timeoutMs = 90_000): Promise<T> {
+  return call<T>(method, path, body, timeoutMs, principal);
+}
+
+/** El contexto que el portal manda siempre (idioma, moneda, canal). */
+export function portalContext(party?: TravelerProfile[], currency?: string) {
+  return context(party, currency);
 }
 
 let capsCache: { at: number; value: Capabilities } | null = null;

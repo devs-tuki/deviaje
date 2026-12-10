@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AfterSales } from "@/components/bookings/AfterSales";
 import { PaymentBox } from "@/components/bookings/PaymentBox";
 import { StatusPill } from "@/components/bookings/StatusPill";
 import { VoucherBox } from "@/components/bookings/VoucherBox";
 import { isAdmin, requireSeller } from "@/lib/auth";
+import { changeCharges, listChanges } from "@/lib/after-sales";
 import { getBooking, refreshBooking } from "@/lib/bookings";
 import { dayLabel, flightInfoOf, flightStatus } from "@/lib/flights";
 import { dateTime, KIND_LABEL, longDate, money, nights, plural, stamp } from "@/lib/format";
@@ -26,6 +28,7 @@ export default async function BookingPage({
   const found = await getBooking(id, isAdmin(seller) ? null : seller.id);
   if (!found) notFound();
   const b = await refreshBooking(found);
+  const changes = await listChanges(b.id).catch(() => []);
   const total = money({ amount: b.total_amount, currency: b.currency });
   const travelers = b.order_json.traveler_data ?? [];
   const isNew = sp.nueva === "1";
@@ -158,7 +161,44 @@ export default async function BookingPage({
                   <li key={c}>{c}</li>
                 ))}
               </ul>
-              <p className="hint mt-3">Para cancelar o modificar, escribile al equipo con el código de reserva.</p>
+            </section>
+          ) : null}
+
+          {b.status !== "released" && b.status !== "failed" ? (
+            <AfterSales
+              closed={b.status === "cancelled"}
+              paid={b.payment_status === "completed" || b.payment_status === "paid"}
+              bookingId={b.id}
+              kind={b.kind}
+              itemId={b.order_json.items?.[0]?.id ?? null}
+              startDate={b.start_date ?? (b.starts_at ? b.starts_at.slice(0, 10) : null)}
+              endDate={b.end_date}
+              holderGiven={travelers[0]?.name?.given ?? ""}
+              holderFamily={travelers[0]?.name?.family ?? ""}
+              clientEmail={b.client_email}
+              clientPhone={b.client_phone}
+              clientName={b.client_name}
+              productTitle={b.product_title}
+              charges={changeCharges(b.order_json)}
+            />
+          ) : null}
+
+          {changes.length ? (
+            <section className="card p-5">
+              <h2 className="font-[800] text-[1.1rem] mb-2">Historial de cambios</h2>
+              <ul className="space-y-1">
+                {changes.map((c, i) => (
+                  <li key={i} className="flex flex-wrap justify-between gap-2">
+                    <span>
+                      {c.summary}
+                      {c.status !== "applied" ? <span className="text-muted"> (pendiente)</span> : null}
+                    </span>
+                    <span className="text-muted text-[0.9rem]">
+                      {c.seller_name} · {stamp(c.created_at)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </section>
           ) : null}
         </div>

@@ -2,7 +2,7 @@ import "server-only";
 import type { Seller } from "./auth";
 import { one, query } from "./db";
 import { getOrder } from "./tuki";
-import type { Order } from "./types";
+import type { Order, Room } from "./types";
 
 export type Booking = {
   id: string;
@@ -28,6 +28,8 @@ export type Booking = {
   client_phone: string | null;
   conditions: string[];
   order_json: Order;
+  /** Habitaciones de la búsqueda (para cambiar fechas con el mismo grupo). Null en reservas viejas. */
+  rooms: Room[] | null;
   created_at: string;
   updated_at: string;
 };
@@ -58,14 +60,15 @@ export async function saveBooking(
     clientEmail?: string;
     clientPhone?: string;
     conditions?: string[];
+    rooms?: Room[];
   },
 ): Promise<Booking> {
   const pay = paymentOf(order);
   const row = await one<Booking>(
     `INSERT INTO bookings (seller_id, order_id, kind, product_id, product_title, product_place, option_name,
        start_date, end_date, starts_at, pax, total_amount, currency, status, locator, payment_url, payment_status,
-       client_name, client_email, client_phone, conditions, order_json)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+       client_name, client_email, client_phone, conditions, order_json, rooms)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
      ON CONFLICT (order_id) DO UPDATE SET status = EXCLUDED.status, order_json = EXCLUDED.order_json, updated_at = now()
      RETURNING *`,
     [
@@ -91,6 +94,7 @@ export async function saveBooking(
       meta.clientPhone ?? null,
       JSON.stringify(meta.conditions ?? []),
       JSON.stringify(order),
+      meta.rooms ? JSON.stringify(meta.rooms) : null,
     ],
   );
   return row!;

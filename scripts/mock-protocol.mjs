@@ -11,6 +11,31 @@ const WIDGET_KEY = "pk_test_widget_key_0000000000000000";
 const offers = new Map();
 const orders = new Map();
 const chats = new Map();
+// Posventa (§45): dueño de cada orden, cotizaciones de cambios y el principal que llegó al widget.
+const owners = new Map();
+const changeQuotes = new Map();
+const widgetPrincipals = [];
+
+function principalOf(req) {
+  const raw = req.headers["x-tuki-principal"];
+  if (!raw) return null;
+  const p = JSON.parse(raw);
+  return { ...p, key: `${p.role}:${p.channel}:${p.subject}` };
+}
+
+function canManage(req, orderId) {
+  const p = principalOf(req);
+  if (!p || p.role === "operator") return true;
+  return owners.get(orderId) === p.key;
+}
+
+const REQUESTS = [
+  ["late_checkout", "Late check-out", false],
+  ["early_checkin", "Early check-in", false],
+  ["late_arrival", "Llegada tarde", true],
+  ["crib", "Cuna para bebé", false],
+  ["other", "Otro pedido al hotel", true],
+];
 // Vuelos: salida real de la fuente simulada del protocolo (scripts/mock-flights.json, NQN ⇄ AEP).
 const FLIGHTS = JSON.parse(readFileSync(new URL("./mock-flights.json", import.meta.url), "utf8")).results;
 const flightProductOf = new Map();
@@ -204,6 +229,7 @@ const SEATS = {
 const seatSessions = new Map();
 
 async function backoffice(req, res, path) {
+  if (path === "/__principals") return json(res, 200, { widget: widgetPrincipals, owners: [...owners.entries()] });
   if (path === "/auth/login" && req.method === "POST") {
     const b = await body(req);
     const seat = SEATS[String(b.email).toLowerCase()];
@@ -291,6 +317,8 @@ http
         const b = await body(req);
         if (b.key !== WIDGET_KEY) return json(res, 404, { error: "widget_not_found" });
         if (!/^[A-Za-z0-9_-]{16,64}$/.test(b.visitor_id)) return json(res, 422, { error: "invalid_visitor_id" });
+        // Como el protocolo: el principal solo cuenta si viene con el token de la agencia.
+        if (req.headers.authorization === `Bearer ${TOKEN}`) widgetPrincipals.push(principalOf(req));
         await sleep(1200);
         const reply = `Para ${b.text.slice(0, 40)}… te recomiendo **Hotel Lago Escondido** (4 estrellas, pileta climatizada). Total aprox. USD 1.248 por 4 noches con desayuno. Link: https://ejemplo.com/reserva/123`;
         const list = chats.get(b.visitor_id) ?? [];
@@ -439,13 +467,80 @@ http
         updated_at: now,
       };
       orders.set(id, order);
+      const who = principalOf(req);
+      if (who) owners.set(id, who.key);
       return json(res, 200, order);
     }
     if (route === "/get_order") {
       const b = await body(req);
       const o = orders.get(b.order_id);
       if (!o) return json(res, 404, { code: "order_not_found", category: "not_found", message: "Order not found" });
+      if (!canManage(req, b.order_id)) return json(res, 403, { code: "order_access_required", category: "authorization", message: "Not yours" });
       return json(res, 200, o);
+    }
+    if (route === "/list_extras" || route === "/quote_change" || route === "/apply_change") {
+      const b = await body(req);
+      const o = orders.get(b.order_id);
+      if (!o) return json(res, 404, { code: "order_not_found", category: "not_found", message: "Order not found" });
+      if (!canManage(req, b.order_id)) return json(res, 403, { code: "order_access_required", category: "authorization", message: "Not yours" });
+      const cur = o.total_price.total.currency;
+      const total = Number(o.total_price.total.amount);
+      const m = (n) => ({ amount: n.toFixed(2), currency: cur });
+      if (route === "/list_extras") {
+        await sleep(500);
+        return json(res, 200, {
+          order_id: o.id,
+          extras: [
+            { id: `tuki:offer:HB${o.id.slice(-6)}`, order_id: o.id, category: "meal_plan", mode: "change", code: "half_board", title: "Media pensión", description: "Cancelación gratis hasta 2030-04-01T00:00:00Z", price: { total: m(total + 180) }, additional_charge: m(180), guaranteed: true },
+            ...REQUESTS.map(([code, title, note]) => ({ id: `tuki:extra:${code}`, order_id: o.id, category: "request", mode: "request", code, title, guaranteed: false, ...(note ? { requires_note: true } : {}) })),
+          ],
+        });
+      }
+      if (route === "/quote_change") {
+        await sleep(500);
+        const s = b.spec;
+        let delta = {};
+        let newTotal = total;
+        const notes = [];
+        if (s.kind === "cancel") {
+          delta = { refund_amount: m(total) };
+          newTotal = 0;
+          notes.push("Free cancellation");
+        } else if (s.kind === "add_extra" && s.extra_id.startsWith("tuki:offer:")) {
+          delta = { additional_charge: m(180) };
+          newTotal = total + 180;
+          notes.push("The new option is booked first and then the current booking is cancelled.", `New total: ${newTotal.toFixed(2)} ${cur}.`);
+        } else if (s.kind === "add_extra") {
+          const r = REQUESTS.find(([c]) => `tuki:extra:${c}` === s.extra_id);
+          if (!r) return json(res, 404, { code: "extra_not_found", category: "not_found", message: "No extra" });
+          if (r[2] && !s.note) return json(res, 422, { code: "note_required", category: "validation", message: "Note" });
+          notes.push("Request to the hotel, subject to availability; not charged by the agency.");
+        } else if (s.kind === "replace_offer") {
+          const nw = offers.get(s.new_offer_id);
+          if (!nw) return json(res, 404, { code: "offer_not_found", category: "not_found", message: "Offer not found" });
+          newTotal = Number(nw.price.total.amount);
+          const diff = newTotal - total;
+          delta = diff > 0 ? { additional_charge: m(diff) } : diff < 0 ? { refund_amount: m(-diff) } : {};
+          notes.push("The new option is booked first and then the current booking is cancelled.", `New total: ${newTotal.toFixed(2)} ${cur}.`);
+        }
+        const id = `tuki:change_quote:${randomUUID().slice(0, 8).toUpperCase()}`;
+        const q = { id, order_id: o.id, spec: s, resulting_order_preview: { items: o.items, total_price: { total: m(newTotal) }, notes }, delta, valid_until: new Date(Date.now() + 600000).toISOString() };
+        changeQuotes.set(id, q);
+        return json(res, 200, q);
+      }
+      const q = changeQuotes.get(b.quote_id);
+      if (!q) return json(res, 404, { code: "quote_not_found", category: "not_found", message: "Quote expired" });
+      if (q.order_id !== o.id) return json(res, 422, { code: "quote_order_mismatch", category: "validation", message: "Other order" });
+      await sleep(800);
+      const now = new Date().toISOString();
+      if (q.spec.kind === "cancel") o.status = "cancelled";
+      if (q.spec.kind === "update_fields" && q.spec.fields.contact) o.contact = { ...o.contact, ...q.spec.fields.contact };
+      o.total_price = q.resulting_order_preview.total_price.total.amount === "0.00" ? o.total_price : q.resulting_order_preview.total_price;
+      if (q.delta.additional_charge) {
+        o.payment_requests = [...(o.payment_requests ?? []), { id: `tuki:payreq:${q.id.slice(-8)}`, scheme: "other", purpose: "additional_charge", requires_user_action: true, amount: q.delta.additional_charge, payload: { provider: "alohapay", url: `https://pay.example.com/c/${q.id.slice(-8)}`, link_id: "C1", status: "active" } }];
+      }
+      o.updated_at = now;
+      return json(res, 200, { id: `tuki:change_result:${q.id.slice(-8)}`, order_id: o.id, spec: q.spec, status: "applied", order: o, created_at: now });
     }
     return json(res, 404, { code: "not_found", category: "not_found", message: route });
   })
